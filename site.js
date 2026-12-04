@@ -1,232 +1,210 @@
-// The public soak progress site: reads data/ (written by Tools/Workbench/soak_site.py in the game's repository) and
-// shows each group's figures version by version, each version against the one before it, and single runs day by day.
+// The public soak site: reads data/soaks.json (written by Tools/Workbench/soak_site.py in the game's repository) and shows
+// every standard soak on one page: what moved in the newest, a day by day graph, and all the versions side by side.
+(async () => {
+const $ = id => document.getElementById(id);
 
-const S = {index: null, progress: null, tab: 'progress', group: null, figure: 'deaths', runFigure: 'patients_in', picked: [], runs: {}, compares: {}, driftOnly: true};
-const $ = s => document.querySelector(s);
-const h = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) { if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (v != null && v !== false) e.setAttribute(k, v === true ? '' : v); }
-  for (const k of kids.flat()) if (k != null) e.append(k.nodeType ? k : document.createTextNode(k)); return e; };
-const getJSON = async path => { const r = await fetch(path); if (!r.ok) throw new Error(path + ': ' + r.status); return r.json(); };
-
-// Plain names for the hospital figures (the soak's figure ids).
-const FIGURES = {
-  arrived: 'Arrivals a day', treated: 'Treated a day', nothing_found: 'Nothing found a day', walked_out: 'Walked out a day',
-  referred_on: 'Referred on a day', service_missing: 'Turned away (no service) a day', joined_list: 'Joined the waiting list a day',
-  went_elsewhere: 'Went elsewhere a day', left_waiting_list: 'Left the waiting list a day', deaths: 'Deaths a day',
-  deaths_untreated: 'Deaths untreated a day', critical_patients: 'Critical patients a day', deaths_within_30_days: 'Deaths within 30 days, a day',
-  deaths_at_home: 'Deaths at home a day', returned: 'Came back a day', misdiagnoses_found: 'Misdiagnoses found a day',
-  complaints: 'Complaints a day', complainants: 'Complainants a day', time_in_hospital_avg: 'Time in hospital (minutes)',
-  wait_total_avg: 'Total wait (minutes)', wait_reception_avg: 'Wait at reception (minutes)', wait_gp_avg: 'Wait for the GP (minutes)',
-  wait_test_avg: 'Wait for tests (minutes)', wait_treatment_avg: 'Wait for treatment (minutes)', wait_longest: 'Longest wait (minutes)',
-  checkin_avg: 'Check-in time (minutes)', patients_in: 'Patients in the hospital', beds_in_use: 'Beds in use', staff_on_duty: 'Staff on duty',
-  satisfaction_avg: 'Satisfaction (0-100)', reputation: 'Reputation (stars)', money_in: 'Money in a day', money_out: 'Money out a day', funds: 'Funds at the end',
-};
-const HEADLINE = ['arrived', 'treated', 'deaths', 'wait_total_avg', 'satisfaction_avg', 'reputation', 'funds'];
-const figName = id => FIGURES[id] || id.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
-function fmt(v, kind) {
-  if (v == null || isNaN(v)) return '–';
-  if (kind === 'share') return (v * 100).toFixed(1) + '%';
-  if (kind && kind.startsWith('money')) return (v < 0 ? '-£' : '£') + Math.round(Math.abs(v)).toLocaleString();
-  const a = Math.abs(v);
-  return a >= 1000 ? Math.round(v).toLocaleString() : a >= 10 ? v.toFixed(1) : v.toFixed(2);
-}
-const kindOf = id => (S.progress.figures.find(f => f.id === id) || {}).kind || '';
-const seedColour = i => `var(--series-${(i % 6) + 1})`;
-
-/* ---------------- one chart for all three views: lines over a numeric or named x axis, with a hover readout ---------------- */
-function niceTicks(lo, hi, n) {
-  if (lo === hi) hi = lo + 1;
-  const span = hi - lo, mag = Math.pow(10, Math.floor(Math.log10(span / n)));
-  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => span / s <= n) || 10 * mag;
-  const out = [];
-  for (let v = Math.floor(lo / step) * step; out.length < 2 || out[out.length - 1] < hi - step * 1e-9; v += step) out.push(+v.toFixed(10));
-  return out;
-}
-// lines: [{label, colour, width, points: [[x, y]]}]; opts: {xLabels (names for x = 0, 1, ...), xName (x -> label), yFmt}
-function lineChart(box, lines, opts) {
-  const W = Math.max(320, box.clientWidth), H = 300, m = {l: 64, r: 16, t: 12, b: 34};
-  const pts = lines.flatMap(l => l.points);
-  if (!pts.length) { box.textContent = 'No readings for this figure.'; return; }
-  const xs = [...new Set(pts.map(p => p[0]))].sort((a, b) => a - b), ys = pts.map(p => p[1]);
-  const x0 = xs[0], x1 = xs[xs.length - 1];
-  const yt = niceTicks(Math.min(0, ...ys), Math.max(...ys), 4), y0 = yt[0], y1 = yt[yt.length - 1];
-  const X = x => m.l + (x1 === x0 ? 0.5 : (x - x0) / (x1 - x0)) * (W - m.l - m.r);
-  const Y = v => H - m.b - (y1 === y0 ? 0.5 : (v - y0) / (y1 - y0)) * (H - m.t - m.b);
-  const ns = 'http://www.w3.org/2000/svg', el = (t, a) => { const e = document.createElementNS(ns, t); for (const k in a) e.setAttribute(k, a[k]); return e; };
-  const svg = el('svg', {width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': opts.title || 'Chart'});
-  for (const t of yt) { svg.append(el('line', {x1: m.l, x2: W - m.r, y1: Y(t), y2: Y(t), class: 'grid'})); const tx = el('text', {x: m.l - 8, y: Y(t) + 4, 'text-anchor': 'end', class: 'tick'}); tx.textContent = opts.yFmt(t); svg.append(tx); }
-  // X labels placed by the room they take: the first starts at its point and the last ends at its own (so neither is
-  // clipped), and a label in between is drawn only when it clears the one before it and the last, with a gap.
-  const GAP = 10, labelWidth = text => text.length * 6.6;  // 11px Nunito digits and points, a little generous
-  const span = (x, i) => {
-    const text = opts.xName(x), w = labelWidth(text);
-    const anchor = xs.length === 1 ? 'middle' : i === 0 ? 'start' : i === xs.length - 1 ? 'end' : 'middle';
-    const left = anchor === 'start' ? X(x) : anchor === 'end' ? X(x) - w : X(x) - w / 2;
-    return {x, text, anchor, left, right: left + w};
-  };
-  const last = span(xs[xs.length - 1], xs.length - 1), kept = [];
-  xs.slice(0, -1).forEach((x, i) => {
-    const s = span(x, i);
-    if ((kept.length && s.left < kept[kept.length - 1].right + GAP) || s.right + GAP > last.left) return;
-    kept.push(s);
-  });
-  for (const s of [...kept, last]) { const tx = el('text', {x: X(s.x), y: H - 12, 'text-anchor': s.anchor, class: 'tick'}); tx.textContent = s.text; svg.append(tx); }
-  for (const l of lines) {
-    if (!l.points.length) continue;
-    svg.append(el('path', {d: l.points.map((p, k) => (k ? 'L' : 'M') + X(p[0]).toFixed(1) + ' ' + Y(p[1]).toFixed(1)).join(' '), fill: 'none', stroke: l.colour, 'stroke-width': l.width || 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'stroke-dasharray': l.dash || null}));
-    if (l.points.length < 25) for (const p of l.points) svg.append(el('circle', {cx: X(p[0]), cy: Y(p[1]), r: l.width > 2 ? 4 : 3, fill: l.colour, stroke: 'var(--panel)', 'stroke-width': 1.5}));
-  }
-  const cross = el('line', {y1: m.t, y2: H - m.b, class: 'cross', visibility: 'hidden'}); svg.append(cross);
-  const tip = h('div', {class: 'tip', hidden: true});
-  const hit = el('rect', {x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: 'transparent'}); svg.append(hit);
-  hit.addEventListener('mousemove', e => {
-    const px = e.clientX - svg.getBoundingClientRect().left;
-    const x = xs.reduce((a, b) => Math.abs(X(b) - px) < Math.abs(X(a) - px) ? b : a);
-    cross.setAttribute('x1', X(x)); cross.setAttribute('x2', X(x)); cross.setAttribute('visibility', 'visible');
-    tip.innerHTML = ''; tip.append(h('b', {}, opts.xName(x)));
-    for (const l of lines) { const p = l.points.find(q => q[0] === x); tip.append(h('div', {class: 'tiprow'}, h('span', {class: 'sw', style: `background:${l.colour}`}), h('span', {}, l.label), h('b', {}, p ? opts.yFmt(p[1]) : '–'))); }
-    tip.hidden = false; tip.style.left = Math.min(X(x) + 14, W - 190) + 'px'; tip.style.top = m.t + 'px';
-  });
-  hit.addEventListener('mouseleave', () => { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); });
-  box.innerHTML = ''; box.append(svg, tip);
-}
-function legend(lines) { return h('div', {class: 'legend'}, lines.map(l => h('span', {class: 'key'}, h('span', {class: 'sw', style: `background:${l.colour}`}), l.label))); }
-function figureSelect(value, onPick, ids) {
-  const s = h('select', {'aria-label': 'Figure'});
-  for (const id of ids) s.append(h('option', {value: id, selected: id === value}, figName(id)));
-  s.addEventListener('change', () => onPick(s.value));
-  return s;
-}
-function groupChips() {
-  return h('div', {class: 'chips', role: 'group', 'aria-label': 'Hospital'}, S.index.groups.map(g => h('button', {class: 'chip', type: 'button', 'aria-pressed': S.group === g.id ? 'true' : 'false',
-    onclick: () => { S.group = g.id; S.picked = []; render(); }}, g.label, ` · ${g.versions.length} versions`)));
-}
-const grp = () => S.index.groups.find(g => g.id === S.group);
-
-/* ---------------- Progress ---------------- */
-function progressView() {
-  const g = grp(), prog = S.progress.groups[g.id] || {};
-  const ids = Object.keys(FIGURES).filter(id => prog[id]);
-  if (!prog[S.figure]) S.figure = ids[0];
-  const kind = kindOf(S.figure), vals = prog[S.figure] || {};
-  const lines = g.seeds.map((seed, i) => ({label: 'Seed ' + seed, colour: seedColour(i), width: 1.5,
-    points: g.versions.map((v, k) => [k, vals[v] && vals[v][seed]]).filter(p => p[1] != null)}));
-  const mean = {label: 'Mean of the seeds', colour: 'var(--ink)', width: 3, points: g.versions.map((v, k) => {
-    const xs = Object.values(vals[v] || {}); return [k, xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null]; }).filter(p => p[1] != null)};
-  const box = h('div', {class: 'chart'});
-  requestAnimationFrame(() => lineChart(box, [...lines, mean], {xName: k => g.versions[k], yFmt: v => fmt(v, kind), title: figName(S.figure) + ' by version'}));
-  const stepFor = v => S.index.steps.find(s => s.group === g.id && s.to === v);
-  const table = h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Version'), HEADLINE.filter(f => prog[f]).map(f => h('th', {class: 'num'}, figName(f))), h('th', {class: 'num'}, 'Seeds'), h('th', {}, 'Against the one before'))),
-    h('tbody', {}, [...g.versions].reverse().map(v => { const st = stepFor(v);
-      return h('tr', {}, h('td', {}, h('b', {}, v)), HEADLINE.filter(f => prog[f]).map(f => { const xs = Object.values((prog[f] || {})[v] || {}); return h('td', {class: 'num'}, xs.length ? fmt(xs.reduce((a, b) => a + b, 0) / xs.length, kindOf(f)) : '–'); }),
-        h('td', {class: 'num'}, (S.index.seedsByVersion[g.id] || {})[v] ? (S.index.seedsByVersion[g.id][v]).length : '–'),
-        h('td', {}, st ? h('button', {class: 'chip', type: 'button', onclick: () => { S.openStep = st.id; go('versions'); }},
-          `${st.drifted} drifted`, st.problems ? ` · ${st.problems} run problem${st.problems > 1 ? 's' : ''}` : '') : h('span', {class: 'hint'}, v === g.versions[0] ? 'First version' : 'No seed in common with the one before'))); })));
-  return [h('div', {class: 'panel'}, groupChips(), h('p', {class: 'muted', style: 'margin:0'}, `${g.seeds.length} seeds, ${g.versions.length} versions. ${g.replay ? 'Admissions are replayed from a recording, so every version sees the same patients. ' : ''}${g.designChanged ? 'The hospital\'s rooms or staff changed between some versions, so part of a change is the design rather than the game.' : ''}`)),
-    h('div', {class: 'panel'}, h('div', {class: 'bar'}, h('h2', {}, 'Version by version'), figureSelect(S.figure, f => { S.figure = f; render(); }, ids)), legend([...lines, mean]), box,
-      h('p', {class: 'hint', style: 'margin:0'}, 'Each dot is one run of the reference hospital; the thick line is the mean of the seeds. Per-day figures are totals divided by the days run.')),
-    h('div', {class: 'panel'}, h('h2', {}, 'At a glance'), h('p', {class: 'hint', style: 'margin:0'}, 'Means of the seeds. "Drifted values" counts the hospital, money and condition values that moved by more than the larger of 15% and a floor for their kind, against the version before, seed by seed.'), h('div', {class: 'tbl'}, table))];
-}
-
-/* ---------------- Versions ---------------- */
-function versionsView() {
-  const g = grp(), steps = S.index.steps.filter(s => s.group === g.id).reverse();
-  const out = [h('div', {class: 'panel'}, groupChips(), h('p', {class: 'muted', style: 'margin:0'}, `Each version against the one before it, seed by seed, with soak_compare.py's rules: a value drifted when it moved by more than the larger of ${Math.round(S.index.rules.rel * 100)}% and a floor for its kind, and a condition's value counts only with ${S.index.rules.minStays} stays behind it in both runs.`))];
-  if (!steps.length) out.push(h('div', {class: 'panel muted'}, 'Only one version so far.'));
-  for (const st of steps) {
-    const d = h('details', {class: 'step', open: S.openStep === st.id || null}, h('summary', {}, `${st.from} → ${st.to}`,
-      h('span', {class: 'tag ' + (st.problems ? 'bad' : st.drifted ? 'warn' : 'good')}, st.problems ? `${st.problems} run problem${st.problems > 1 ? 's' : ''}` : st.drifted ? `${st.drifted} drifted values` : 'No drift'),
-      h('span', {class: 'hint'}, `${st.seeds} seed${st.seeds > 1 ? 's' : ''}`)));
-    const body = h('div', {style: 'display:grid;gap:10px'});
-    d.append(body);
-    const fill = async () => { if (body.childElementCount) return; body.append(h('div', {class: 'bar'}, h('span', {class: 'spin'}), 'Loading…'));
-      try { const c = S.compares[st.id] || (S.compares[st.id] = await getJSON(`data/compare/${st.id}.json`)); body.innerHTML = ''; body.append(...stepBody(c)); } catch (e) { body.textContent = 'Could not load: ' + e.message; } };
-    d.addEventListener('toggle', () => { if (d.open) { S.openStep = st.id; fill(); } });
-    if (d.open) fill();
-    out.push(d);
-  }
-  return out;
-}
-function stepBody(c) {
-  const out = c.pairs.map(p => h('div', {class: 'seed'}, h('div', {class: 'bar'}, h('b', {}, 'Seed ' + p.seed),
-    p.error ? h('span', {class: 'tag bad'}, 'Not comparable') : h('span', {class: 'tag ' + (p.bad ? 'bad' : p.drifted ? 'warn' : 'good')}, p.bad ? 'Run problem' : `${p.drifted} of ${p.values} drifted`)),
-    p.error ? h('span', {}, p.error) : null, (p.problems || []).length ? h('span', {}, p.problems.join('; ') + '.') : null,
-    p.rulesChanged ? h('span', {class: 'hint'}, 'The game\'s data files changed between these versions.') : null,
-    (p.settingsChanged || []).length ? h('span', {class: 'hint'}, 'Soak settings changed too: ' + p.settingsChanged.join(', ') + '. Part of the difference is the setup, not the game.') : null,
-    (p.notes || []).filter(n => !/Errors rose|did not finish/.test(n)).map(n => h('span', {class: 'hint'}, n))));
-  const pairs = c.pairs.filter(p => p.rows);
-  if (!pairs.length) return out;
-  const merged = new Map();
-  pairs.forEach((p, k) => p.rows.forEach(r => { const key = r.section + '|' + r.what; const m = merged.get(key) || {section: r.section, what: r.what, cells: []}; m.cells[k] = r; merged.set(key, m); }));
-  const rows = [...merged.values()].filter(m => !S.driftOnly || m.cells.some(x => x && x.drift));
-  out.push(h('div', {class: 'bar'}, h('button', {class: 'chip', type: 'button', 'aria-pressed': S.driftOnly ? 'true' : 'false', onclick: () => { S.driftOnly = !S.driftOnly; render(); }}, 'Drifted only')),
-    h('div', {class: 'tbl'}, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Section'), h('th', {}, 'Value'), pairs.map(p => h('th', {class: 'num'}, 'Seed ' + p.seed)))),
-      h('tbody', {}, rows.slice(0, 500).map(m => h('tr', {}, h('td', {class: 'hint'}, m.section), h('td', {}, m.what),
-        pairs.map((_, k) => { const x = m.cells[k]; return x ? h('td', {class: 'num' + (x.drift ? ' drift' : '')}, x.baseText, ' → ', x.newText, h('span', {class: 'chg'}, x.change), x.drift ? h('span', {class: 'dl'}, 'drift') : null) : h('td', {class: 'num hint'}, '–'); })))))),
-    rows.length > 500 ? h('p', {class: 'hint'}, `First 500 of ${rows.length}.`) : null, !rows.length ? h('p', {class: 'muted'}, 'Nothing drifted.') : null);
-  return out;
-}
-
-/* ---------------- Runs ---------------- */
-function runsView() {
-  const g = grp();
-  const order = new Map(g.versions.map((v, i) => [v, i]));  // the export's version order (alpha, beta, release)
-  const runs = S.index.runs.filter(r => r.group === g.id).sort((a, b) => (order.get(b.version) ?? -1) - (order.get(a.version) ?? -1) || a.seed - b.seed);
-  if (!S.picked.length && runs.length) S.picked = [runs[0].id];
-  const out = [h('div', {class: 'panel'}, groupChips(), h('p', {class: 'muted', style: 'margin:0'}, 'Pick up to six runs to see their figures day by day.'),
-    h('div', {class: 'runs'}, runs.map(r => { const i = S.picked.indexOf(r.id);
-      return h('button', {class: 'chip', type: 'button', 'aria-pressed': i >= 0 ? 'true' : 'false', style: i >= 0 ? `background:${seedColour(i)};color:#fff` : null,
-        onclick: async () => { if (i >= 0) S.picked.splice(i, 1); else if (S.picked.length < 6) S.picked.push(r.id); render(); }}, `${r.version} · seed ${r.seed}`); })))];
-  const missing = S.picked.filter(id => !S.runs[id]);
-  if (missing.length) { Promise.all(missing.map(async id => { S.runs[id] = await getJSON(`data/runs/${id}.json`); })).then(render, e => { $('#view').prepend(h('div', {class: 'panel'}, 'Could not load: ' + e.message)); }); out.push(h('div', {class: 'panel'}, h('div', {class: 'bar'}, h('span', {class: 'spin'}), 'Loading…'))); return out; }
-  const picked = S.picked.map(id => S.runs[id]);
-  if (!picked.length) return out;
-  const ids = Object.keys(picked[0].series).filter(id => picked.some(r => r.series[id]));
-  if (!ids.includes(S.runFigure)) S.runFigure = ids.includes('patients_in') ? 'patients_in' : ids[0];
-  const kind = (picked[0].totals[S.runFigure] || {}).kind || '';
-  const lines = picked.map((r, i) => ({label: `${r.run.version} · seed ${r.run.seed}`, colour: seedColour(i), width: 2,
-    points: r.days.map((d, k) => [d, r.series[S.runFigure] ? r.series[S.runFigure].values[k] : null]).filter(p => p[1] != null)}));
-  const box = h('div', {class: 'chart'});
-  requestAnimationFrame(() => lineChart(box, lines, {xName: d => 'Day ' + d, yFmt: v => fmt(v, kind), title: figName(S.runFigure) + ' by day'}));
-  out.push(h('div', {class: 'panel'}, h('div', {class: 'bar'}, h('h2', {}, 'Day by day'), figureSelect(S.runFigure, f => { S.runFigure = f; render(); }, ids)), legend(lines), box),
-    h('div', {class: 'cards'}, picked.map((r, i) => h('div', {class: 'card'}, h('div', {class: 'bar'}, h('span', {class: 'sw', style: `background:${seedColour(i)}`}), h('b', {}, `${r.run.version} · seed ${r.run.seed}`), h('span', {class: 'hint'}, r.run.date)),
-      h('div', {class: 'hint'}, `${r.run.hospital} hospital: ${r.run.beds} beds, ${r.run.staffTotal} staff; ${r.run.daysRun} days${r.run.intakeMode ? '; ' + r.run.intakeMode : ''}. Commit ${r.run.commit}.`),
-      r.run.versionNote ? h('div', {class: 'hint'}, 'Shown as ' + r.run.version + ': ' + r.run.versionNote) : null,
-      h('div', {class: 'bar'}, h('span', {class: 'tag ' + (r.run.finished ? 'good' : 'warn')}, r.run.finished ? 'Finished' : 'Unfinished'),
-        h('span', {class: 'tag ' + (r.errorCount ? 'bad' : '')}, `${r.errorCount} errors`), h('span', {class: 'tag'}, `${r.stallCount} stalls`), h('span', {class: 'tag'}, `${r.secondsPerDay} s a game day`))))));
-  return out;
-}
-
-/* ---------------- frame ---------------- */
-const TABS = [['progress', 'Progress', progressView], ['versions', 'Version by version', versionsView], ['runs', 'Runs', runsView]];
-function render() {
-  const tabs = $('#tabs'); tabs.innerHTML = '';
-  TABS.forEach(([id, label]) => tabs.append(h('button', {class: 'tab', role: 'tab', type: 'button', 'aria-selected': S.tab === id ? 'true' : 'false', onclick: () => go(id)}, label)));
-  const view = $('#view'); view.innerHTML = '';
-  if (!S.index.groups.length) { view.append(h('div', {class: 'panel muted'}, 'No soak runs have been published yet.')); return; }
-  view.append(...TABS.find(t => t[0] === S.tab)[2]());
-}
-function go(tab) { S.tab = tab; if (location.hash.slice(1) !== tab) history.replaceState(null, '', '#' + tab); render(); }
-function route() { const id = location.hash.slice(1); S.tab = TABS.some(t => t[0] === id) ? id : 'progress'; if (S.index) render(); }
-window.addEventListener('hashchange', route);
-let resizeT; window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => S.index && render(), 200); });
-
-const SUN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
-const MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
-function isDark() { const t = document.documentElement.dataset.theme; return t ? t === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches; }
-function showTheme() { const b = $('#theme'); b.innerHTML = isDark() ? SUN : MOON; b.title = isDark() ? 'Switch to light' : 'Switch to dark'; }
-try { const t = localStorage.getItem('soaks-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
-$('#theme').addEventListener('click', () => { const t = isDark() ? 'light' : 'dark'; document.documentElement.dataset.theme = t; try { localStorage.setItem('soaks-theme', t); } catch (e) {} showTheme(); });
+/* ---------------- light and dark ---------------- */
+const root = document.documentElement;
+const isDark = () => root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+const showTheme = () => { $('theme').textContent = isDark() ? 'Light' : 'Dark'; $('theme').title = 'Switch to ' + (isDark() ? 'light' : 'dark'); };
+try { const t = localStorage.getItem('soaks-theme'); if (t === 'light' || t === 'dark') root.dataset.theme = t; } catch (e) {}
+$('theme').addEventListener('click', () => { const t = isDark() ? 'light' : 'dark'; root.dataset.theme = t; try { localStorage.setItem('soaks-theme', t); } catch (e) {} showTheme(); });
 showTheme();
 
-(async () => {
-  try {
-    [S.index, S.progress] = await Promise.all([getJSON('data/index.json'), getJSON('data/progress.json')]);
-    $('#title').textContent = S.index.title; document.title = S.index.title;
-    $('#intro').textContent = S.index.intro;
-    $('#meta').append(h('span', {class: 'pill'}, 'Newest version ' + S.index.newest), h('span', {class: 'pill'}, `${S.index.runs.length} runs`), h('span', {class: 'pill'}, 'Updated ' + S.index.exported));
-    $('#foot').textContent = 'Built from the game\'s balance soaks by Tools/Workbench/soak_site.py. Figures are simulation results from development builds, not real hospital data.';
-    S.group = S.index.groups.length ? S.index.groups[0].id : null;
-    route(); render();
-  } catch (e) { $('#view').innerHTML = ''; $('#view').append(h('div', {class: 'panel'}, 'Could not load the soak data: ' + e.message)); }
+/* ---------------- the data ---------------- */
+let D;
+try {
+  const r = await fetch('data/soaks.json', {cache: 'no-cache'});
+  if (!r.ok) throw new Error(r.status);
+  D = await r.json();
+} catch (e) { $('wait').textContent = 'The soak results could not be loaded (' + e.message + '). Try again in a minute.'; return; }
+const N = D.versions.length;
+if (!N) { $('wait').textContent = 'No finished standard soaks yet.'; return; }
+
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+// The table: [figure, name, kind, 1 more is better / -1 less is better / 0 neither]; a lone name starts a group.
+const ROWS = [
+  ['Patients'], ['arrived', 'Arrivals a day', 'count/day', 0], ['treated', 'Treated a day', 'count/day', 1], ['returned', 'Came back a day', 'count/day', -1],
+  ['referred_on', 'Referred on a day', 'count/day', 0], ['service_missing', 'Turned away a day', 'count/day', -1], ['walked_out', 'Walked out a day', 'count/day', -1], ['misdiagnoses_found', 'Misdiagnoses a day', 'count/day', -1],
+  ['Deaths'], ['deaths', 'Deaths in hospital', 'count', -1], ['deaths_untreated', 'Deaths untreated', 'count', -1],
+  ['Waits'], ['wait_total_avg', 'Total wait', 'minutes', -1], ['wait_reception_avg', 'Wait at reception', 'minutes', -1], ['wait_gp_avg', 'Wait for the GP', 'minutes', -1],
+  ['wait_test_avg', 'Wait for tests', 'minutes', -1], ['wait_treatment_avg', 'Wait for treatment', 'minutes', -1], ['time_in_hospital_avg', 'Time in hospital', 'minutes', 0],
+  ['Opinion'], ['satisfaction_avg', 'Satisfaction, of 100', 'score', 1], ['reputation', 'Reputation, stars', 'stars', 1], ['complaints', 'Complaints a day', 'count/day', -1],
+  ['Money'], ['money_in', 'Money in a day', 'money/day', 1], ['money_out', 'Money out a day', 'money/day', 0], ['funds', 'Funds at the end', 'money', 1],
+  ['Staff'], ['staff_on_duty', 'Staff on duty', 'people', 0], ['beds_in_use', 'Beds in use', 'people', 0], ['shifts: wage bill a day', 'Wage bill a day', 'money/day', 0],
+  ['shifts: missed breaks a day', 'Missed breaks a day', 'count/day', -1], ['shifts: sickness nobody covered a day', 'Sickness not covered a day', 'count/day', -1],
+  ['shifts: jobs forgotten at handover a day', 'Jobs forgotten a day', 'count/day', -1]].filter(r => !r[1] || D.values[r[0]]);
+// The smallest change that counts, by kind (soak_compare.py's FLOORS).
+const FLOOR = {'count/day': 1, count: 2, minutes: 3, 'money/day': 250, money: 500, stars: .2, score: 3, people: 2};
+
+// The graph's measures: plain names where the figure's own id reads badly.
+const NAMES = {
+  arrived: 'Arrivals', service_missing: 'Turned away (no service)', left_waiting_list: 'Left the waiting list', joined_list: 'Joined the waiting list', returned: 'Came back',
+  deaths_within_30_days: 'Deaths within 30 days', time_in_hospital_avg: 'Time in hospital', wait_total_avg: 'Total wait', wait_reception_avg: 'Wait at reception',
+  wait_gp_avg: 'Wait for the GP', wait_test_avg: 'Wait for tests', wait_treatment_avg: 'Wait for treatment', wait_longest: 'Longest wait', checkin_avg: 'Check-in time',
+  patients_in: 'Patients in the hospital', satisfaction_avg: 'Satisfaction (0 to 100)', reputation: 'Reputation (stars)',
+  unneeded_antibiotics_flu_like_illness: 'Unneeded antibiotics, flu-like illness', unneeded_antibiotics_viral_sore_throat: 'Unneeded antibiotics, viral sore throat',
+  ward_discharged_by_midday: 'Ward patients home by midday (%)', ward_decision_to_door: 'Going home: decision to door', ward_summary_in_time: 'Discharge summaries on time (%)',
+  ward_post_take_in_time: 'First ward reviews on time (%)', chppd: 'Care hours per patient day', chppd_registered: 'Nurse hours per patient day', red_flag_ward_shifts: 'Ward shifts with a red flag',
+  sent_home_unsafe: 'Sent home unsafely'};
+const nameOf = id => NAMES[id] || id.replace(/^money_(in|out)_/, 'Money $1: ').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
+const GROUPS = ['Patients', 'Deaths', 'Waits and times', 'Opinion', 'Money', 'Staff and wards'];
+function groupOf(id) {
+  if (/^(deaths|bodies)/.test(id)) return 'Deaths';
+  if (D.units[id] === 'Money' || /debt|below_zero/.test(id)) return 'Money';
+  if (D.units[id] === 'Minutes') return 'Waits and times';
+  if (/^(satisf|reput|compl)/.test(id)) return 'Opinion';
+  return /^(staff|unstaffed|ward|red_flag|chppd)/.test(id) ? 'Staff and wards' : 'Patients';
+}
+
+/* ---------------- what is picked ---------------- */
+const RECENT = 8, TABLE = 6, LINES = 6;
+const S = {base: 'prev', seed: 'mean', open: new Set(), g: D.daily.wait_gp_avg ? 'wait_gp_avg' : Object.keys(D.daily)[0],
+  on: new Set(D.versions.map((_, i) => i).slice(-TABLE)), lines: new Map()};
+// A version keeps its colour while it is on the graph: the first one free when it is added.
+const addLine = i => { const used = new Set(S.lines.values()); for (let c = 1; c <= LINES; c++) if (!used.has(c)) { S.lines.set(i, c); return; } };
+for (let i = Math.max(0, N - 2); i < N; i++) addLine(i);
+
+const mean = pair => pair.some(v => v == null) ? null : pair.reduce((a, b) => a + b, 0) / pair.length;
+const pickSeed = pair => S.seed === 'mean' ? mean(pair) : pair[S.seed];
+const val = (r, i) => { const v = pickSeed(D.values[r[0]][i]); return v == null ? null : r[2] === 'count' ? v * D.days : v; };
+const hours = v => { const m = Math.round(v); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + m % 60 + ' m'; };
+const money = v => (v < 0 ? '−' : '') + '£' + Math.round(Math.abs(v)).toLocaleString('en-GB');
+const fmt = (v, k) => v == null ? '–' : k === 'minutes' ? hours(v) : k.startsWith('money') ? money(v) : k === 'count' ? String(+v.toFixed(1)) : v.toFixed(k === 'stars' ? 2 : 1);
+const shown = () => [...S.on].sort((a, b) => a - b);
+const baseOf = i => { if (S.base !== 'prev') return +S.base === i ? null : +S.base; const s = shown(), p = s.indexOf(i); return p > 0 ? s[p - 1] : null; };
+// The arrow says better or worse; the sign says which way the number went.
+function change(r, i) {
+  const b = baseOf(i);
+  if (b === null) return null;
+  const o = val(r, b), n = val(r, i);
+  if (o == null || n == null) return null;
+  const d = n - o, moved = Math.abs(d) > Math.max(FLOOR[r[2]], .15 * Math.max(Math.abs(o), Math.abs(n)));
+  const verdict = moved && r[3] ? (d * r[3] > 0 ? 'better' : 'worse') : '', p = o ? Math.round(d / Math.abs(o) * 100) : null;
+  const size = p === null ? 'up from 0' : (d > 0 ? '+' : '−') + Math.abs(p) + '%';
+  return {verdict, size: o ? Math.abs(d / o) : 1, text: d === 0 || p === 0 ? 'same' : (verdict ? (verdict === 'better' ? '▲ ' : '▼ ') + verdict + ' ' : '') + size};
+}
+const date = s => new Date(s + 'T12:00').toLocaleDateString('en-GB', {day: 'numeric', month: 'short'});
+
+/* ---------------- the graph ---------------- */
+const seriesOf = i => { const pair = D.daily[S.g][i].map(l => l || []); return S.seed !== 'mean' ? pair[S.seed] : pair[0].map((_, k) => mean(pair.map(l => l[k]))); };
+const gfmt = (v, u) => u === 'Minutes' ? hours(v) : u === 'Money' ? money(v) : String(+v.toFixed(u === 'Stars' ? 2 : 1));
+function graph(hover = null) {
+  const f = $('fig'), W = f.clientWidth, H = f.clientHeight, u = D.units[S.g];
+  const L = [...S.lines].sort((a, b) => a[0] - b[0]).map(([i, c]) => ({i, c, v: seriesOf(i)})), n = Math.max(2, ...L.map(l => l.v.length));
+  const all = L.flatMap(l => l.v).filter(v => v != null), lo = Math.min(0, ...all), hi = Math.max(...all, lo + 1);
+  let step = 10 ** Math.floor(Math.log10((hi - lo) / 4)); step *= [1, 2, 5, 10].find(k => (hi - lo) / (step * k) <= 5);
+  if (u === 'Minutes' && hi > 120) step = [60, 120, 240, 480, 720, 1440, 2880, 4320, 7200, 14400].find(k => hi / k <= 5) || 28800;
+  const bot = Math.floor(lo / step) * step, top = Math.ceil(hi / step) * step, x0 = 66, x1 = W - 70;
+  const x = k => x0 + k * (x1 - x0) / (n - 1), y = v => 12 + (top - v) / (top - bot) * (H - 58);
+  let g = '';
+  for (let v = bot; v <= top + step / 2; v += step) g += `<line x1="${x0}" x2="${x1}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${x0 - 8}" y="${y(v) + 4}" text-anchor="end">${u === 'Minutes' && step >= 60 ? v / 60 + ' h' : gfmt(v, u)}</text>`;
+  for (let k = 0; k < n; k++) g += `<text x="${x(k)}" y="${H - 26}" text-anchor="middle">${k}</text>`;
+  g += `<text x="${(x0 + x1) / 2}" y="${H - 5}" text-anchor="middle">Day</text>`;
+  if (hover != null) g += `<line x1="${x(hover)}" x2="${x(hover)}" y1="12" y2="${y(bot)}" stroke="var(--ink2)" stroke-dasharray="3 3"/>`;
+  for (const l of L) {
+    let d = '', pen = false;
+    l.v.forEach((v, k) => { if (v == null) pen = false; else { d += (pen ? 'L' : 'M') + x(k).toFixed(1) + ' ' + y(v).toFixed(1); pen = true; } });
+    g += `<path d="${d}" fill="none" stroke="var(--s${l.c})" stroke-width="2.5" stroke-linejoin="round"/>`;
+    if (hover != null && l.v[hover] != null) g += `<circle cx="${x(hover)}" cy="${y(l.v[hover])}" r="5" fill="var(--s${l.c})" stroke="var(--panel)" stroke-width="2"/>`;
+  }
+  // Each line's version at its end, moved apart where they would overlap.
+  const ends = L.map(l => { let k = l.v.length - 1; while (k >= 0 && l.v[k] == null) k--; return k < 0 ? null : {i: l.i, y: y(l.v[k]) + 4}; }).filter(Boolean).sort((a, b) => a.y - b.y);
+  ends.forEach((e, k) => { if (k) e.y = Math.max(e.y, ends[k - 1].y + 16); });
+  for (let k = ends.length - 1, max = y(bot) + 4; k >= 0; k--, max -= 16) ends[k].y = Math.min(ends[k].y, max);
+  for (const e of ends) g += `<text class="end" x="${x1 + 8}" y="${e.y}">${esc(D.versions[e.i].v)}</text>`;
+  const side = hover != null && (x(hover) > W / 2 ? 'right:' + (W - x(hover) + 12) : 'left:' + (x(hover) + 12));
+  const tip = hover == null ? '' : `<div class="tip" style="${side}px"><strong>Day ${hover}</strong>${L.map(l => `<div><span class="sw" style="background:var(--s${l.c})"></span>${esc(D.versions[l.i].v)}<b>${l.v[hover] == null ? 'none' : gfmt(l.v[hover], u)}</b></div>`).join('')}</div>`;
+  f.innerHTML = `<svg role="img" aria-label="${esc(nameOf(S.g))} day by day for ${L.map(l => esc(D.versions[l.i].v)).join(', ')}">${g}</svg>${tip}`;
+  f.dataset.n = n;
+}
+
+/* ---------------- the controls and the table ---------------- */
+// Recent versions and any picked one as buttons; the rest in an "Older versions" list, so the row stays short.
+function versionButtons(key, picked, swatch) {
+  const list = D.versions.map((_, i) => i).filter(i => i >= N - RECENT || picked.has(i)), rest = D.versions.map((_, i) => i).filter(i => !list.includes(i)), full = swatch && S.lines.size >= LINES;
+  return list.map(i => `<button type="button" data-${key}="${i}" aria-pressed="${picked.has(i)}"${full && !picked.has(i) ? ' disabled' : ''}>${swatch ? `<span class="sw" style="background:var(--s${S.lines.get(i) || 1})"></span>` : ''}${esc(D.versions[i].v)}</button>`).join('')
+    + (rest.length ? `<select data-older="${key}" aria-label="Add an older version"${full ? ' disabled' : ''}><option value="">Older versions</option>${rest.reverse().map(i => `<option value="${i}">${esc(D.versions[i].v)}</option>`).join('')}</select>` : '');
+}
+function spark(r, i) {
+  const all = shown().flatMap(j => D.daily[r[0]][j].flat()).filter(v => v != null), hi = Math.max(...all, 1), lo = Math.min(0, ...all), W = 130, H = 76, y = v => H - 6 - (v - lo) / (hi - lo) * (H - 14);
+  const line = (a, c) => { let d = '', pen = false; (a || []).forEach((v, k) => { if (v == null) pen = false; else { d += (pen ? 'L' : 'M') + (4 + k * (W - 8) / (a.length - 1)).toFixed(1) + ' ' + y(v).toFixed(1); pen = true; } });
+    return `<path d="${d}" fill="none" stroke="var(--s${c})" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`; };
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(r[1])} day by day, ${esc(D.versions[i].v)}"><line x1="0" x2="${W}" y1="${y(0)}" y2="${y(0)}" stroke="var(--line)"/>${D.daily[r[0]][i].map((a, k) => line(a, k + 1)).join('')}</svg>`;
+}
+function controls() {
+  $('measure').value = S.g;
+  $('gv').innerHTML = versionButtons('line', S.lines, true);
+  $('vers').innerHTML = versionButtons('col', S.on, false);
+  $('seed').innerHTML = [['mean', 'Both seeds'], ...D.seeds.map((s, k) => [k, 'Seed ' + s])].map(([k, name]) => `<button type="button" data-seed="${k}" aria-pressed="${S.seed === k}">${name}</button>`).join('');
+  $('base').innerHTML = '<option value="prev">The version before</option>' + shown().reverse().map(i => `<option value="${i}">${esc(D.versions[i].v)}</option>`).join('');
+  $('base').value = S.base;
+}
+function table() {
+  const s = shown(), last = s[s.length - 1], b = baseOf(last), latest = i => i === last ? ' class="latest"' : '';
+  const moved = ROWS.filter(r => r[1]).map(r => ({r, c: change(r, last)})).filter(m => m.c && m.c.verdict).sort((a, z) => z.c.size - a.c.size);
+  $('moved').innerHTML = b === null ? '' : ['better', 'worse'].map(w => {
+    const l = moved.filter(m => m.c.verdict === w);
+    return `<section><h2>${esc(D.versions[last].v)} is ${w} than ${esc(D.versions[b].v)} on ${l.length} figure${l.length === 1 ? '' : 's'}${l.length > 4 ? ', biggest four' : ''}</h2><ul>${l.slice(0, 4).map(m => `<li><span>${m.r[1]}</span><b>${fmt(val(m.r, b), m.r[2])} → ${fmt(val(m.r, last), m.r[2])}</b></li>`).join('')}</ul></section>`;
+  }).join('');
+  let h = `<colgroup><col class="n">${s.map(() => '<col class="v">').join('')}</colgroup><thead><tr><th scope="col">Version</th>${s.map((i, p) => {
+    const v = D.versions[i], q = p ? D.versions[s[p - 1]] : v, part = (k, name) => `<small><span class="${v[k] !== q[k] ? 'new' : ''}">${+v[k]} ${name}</span></small>`;
+    return `<th scope="col"${latest(i)}>${esc(v.v)}<small>${date(v.date)}</small>${part('staff', 'staff')}${part('beds', 'beds')}</th>`;
+  }).join('')}</tr></thead><tbody>`;
+  for (const r of ROWS) {
+    if (!r[1]) { h += `<tr class="grp"><th scope="rowgroup">${r[0]}</th><th colspan="${s.length}"></th></tr>`; continue; }
+    const daily = D.daily[r[0]], open = daily && S.open.has(r[0]);
+    h += `<tr><th scope="row">${daily ? `<button type="button" data-row="${r[0]}" aria-expanded="${open}">${r[1]}</button>` : r[1]}</th>${s.map(i => {
+      const c = change(r, i);
+      return `<td${latest(i)}><b>${fmt(val(r, i), r[2])}</b>${c ? `<small class="${c.verdict === 'better' ? 'g' : c.verdict ? 'b' : ''}">${c.text}</small>` : ''}</td>`;
+    }).join('')}</tr>`;
+    if (open) h += `<tr class="day"><th>Day by day, same scale${D.seeds.map(x => `<span class="k"><i></i>Seed ${x}</span>`).join('')}<button type="button" class="show" data-graph="${r[0]}">Show on the graph</button></th>${s.map(i => `<td>${spark(r, i)}</td>`).join('')}</tr>`;
+  }
+  const at = $('box').scrollLeft;
+  $('t').innerHTML = h + '</tbody>';
+  $('t').style.minWidth = (innerWidth <= 600 ? 128 + 122 * s.length : 215 + 146 * s.length) + 'px';
+  $('box').scrollLeft = at;
+}
+const draw = () => { controls(); graph(); table(); };
+function toggleColumn(i) { if (S.on.has(i)) { if (S.on.size < 2) return; S.on.delete(i); if (S.base === String(i)) S.base = 'prev'; } else S.on.add(i); }
+function toggleLine(i) { if (S.lines.has(i)) { if (S.lines.size > 1) S.lines.delete(i); } else if (S.lines.size < LINES) addLine(i); }
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('button'), d = b && b.dataset;
+  if (!d) return;
+  let back;  // the button to give the focus back to once it has been drawn again
+  if (d.line) { toggleLine(+d.line); back = `[data-line="${d.line}"]`; }
+  else if (d.col) { toggleColumn(+d.col); back = `[data-col="${d.col}"]`; }
+  else if (d.seed) { S.seed = d.seed === 'mean' ? 'mean' : +d.seed; back = `[data-seed="${d.seed}"]`; }
+  else if (d.row) { if (!S.open.delete(d.row)) S.open.add(d.row); back = `[data-row="${d.row}"]`; }
+  else if (d.graph) { S.g = d.graph; $('graph').scrollIntoView({block: 'start'}); back = '#measure'; }
+  else return;
+  draw();
+  const again = document.querySelector(back);
+  if (again) again.focus({preventScroll: true});
+});
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.id === 'measure') S.g = t.value;
+  else if (t.id === 'base') S.base = t.value;
+  else if (t.dataset.older && t.value) (t.dataset.older === 'line' ? toggleLine : toggleColumn)(+t.value);
+  else return;
+  draw();
+});
+let at = null;
+$('fig').addEventListener('pointermove', e => {
+  const f = $('fig'), b = f.getBoundingClientRect(), n = +f.dataset.n, k = Math.max(0, Math.min(n - 1, Math.round((e.clientX - b.left - 66) / ((b.width - 136) / (n - 1)))));
+  if (k !== at) { at = k; graph(k); }
+});
+$('fig').addEventListener('pointerleave', () => { at = null; graph(); });
+
+$('measure').innerHTML = GROUPS.map(g => `<optgroup label="${g}">${Object.keys(D.daily).filter(id => groupOf(id) === g).map(id => `<option value="${esc(id)}">${esc(nameOf(id))}</option>`).join('')}</optgroup>`).join('');
+$('intro').textContent = D.intro;
+$('foot').textContent = `Updated ${D.exported}. Each soak is ${D.days} days on seeds ${D.seeds.join(' and ')}.`;
+$('wait').remove();
+$('main').hidden = false;
+draw();
+$('box').scrollLeft = 1e5;
+new ResizeObserver(() => graph()).observe($('fig'));
 })();

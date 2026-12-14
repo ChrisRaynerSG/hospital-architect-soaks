@@ -28,7 +28,7 @@ const ROWS = [
   ['Patients'], ['arrived', 'Arrivals a day', 'count/day', 0], ['treated', 'Treated a day', 'count/day', 1], ['returned', 'Came back a day', 'count/day', -1],
   ['referred_on', 'Referred on a day', 'count/day', 0], ['service_missing', 'Turned away a day', 'count/day', -1], ['walked_out', 'Walked out a day', 'count/day', -1], ['misdiagnoses_found', 'Misdiagnoses a day', 'count/day', -1],
   ['Deaths'], ['deaths', 'Deaths in hospital', 'count', -1], ['deaths_untreated', 'Deaths untreated', 'count', -1],
-  ['Waits'], ['wait_total_avg', 'Total wait', 'minutes', -1], ['wait_reception_avg', 'Wait at reception', 'minutes', -1], ['wait_gp_avg', 'Wait for the GP', 'minutes', -1],
+  ['Waits'], ['wait_total_avg', 'Total wait', 'minutes', -1], ['wait_reception_avg', 'Wait at reception', 'minutes', -1], ['wait_gp_avg', 'Wait for the GP', 'minutes', -1], ['wait_review_avg', 'Wait for a ward review', 'minutes', -1],
   ['wait_test_avg', 'Wait for tests', 'minutes', -1], ['wait_treatment_avg', 'Wait for treatment', 'minutes', -1], ['time_in_hospital_avg', 'Time in hospital', 'minutes', 0],
   ['Opinion'], ['satisfaction_avg', 'Satisfaction, of 100', 'score', 1], ['reputation', 'Reputation, stars', 'stars', 1], ['complaints', 'Complaints a day', 'count/day', -1],
   ['Money'], ['money_in', 'Money in a day', 'money/day', 1], ['money_out', 'Money out a day', 'money/day', 0], ['funds', 'Funds at the end', 'money', 1],
@@ -42,7 +42,7 @@ const FLOOR = {'count/day': 1, count: 2, minutes: 3, 'money/day': 250, money: 50
 const NAMES = {
   arrived: 'Arrivals', service_missing: 'Turned away (no service)', left_waiting_list: 'Left the waiting list', joined_list: 'Joined the waiting list', returned: 'Came back',
   deaths_within_30_days: 'Deaths within 30 days', time_in_hospital_avg: 'Time in hospital', wait_total_avg: 'Total wait', wait_reception_avg: 'Wait at reception',
-  wait_gp_avg: 'Wait for the GP', wait_test_avg: 'Wait for tests', wait_treatment_avg: 'Wait for treatment', wait_longest: 'Longest wait', checkin_avg: 'Check-in time',
+  wait_gp_avg: 'Wait for the GP', wait_review_avg: 'Wait for a ward review', wait_test_avg: 'Wait for tests', wait_treatment_avg: 'Wait for treatment', wait_longest: 'Longest wait', checkin_avg: 'Check-in time',
   patients_in: 'Patients in the hospital', satisfaction_avg: 'Satisfaction (0 to 100)', reputation: 'Reputation (stars)',
   unneeded_antibiotics_flu_like_illness: 'Unneeded antibiotics, flu-like illness', unneeded_antibiotics_viral_sore_throat: 'Unneeded antibiotics, viral sore throat',
   ward_discharged_by_midday: 'Ward patients home by midday (%)', ward_decision_to_door: 'Going home: decision to door', ward_summary_in_time: 'Discharge summaries on time (%)',
